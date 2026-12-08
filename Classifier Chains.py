@@ -59,12 +59,21 @@ class GloveClassifierChainModel:
 
 class BertClassifierChainModel:
     @staticmethod
-    def build_model(U, n_layers=1, maxlen=20):
-        K.clear_session()
+    def build_model(U, n_layers=1, maxlen=20, Number_label=None, clear_session=True):
+        """建立鏈上第 j 個分類器。
+
+        Number_label 是這個分類器之前已預測的標籤數（第 j 個分類器傳 j）。
+        給定時會多一個 ``previous_labels`` 輸入並接在 LSTM 輸出後，與 GloVe 版相同；
+        鏈上第一個分類器沒有前一個標籤，傳 None 或 0。
+        以前 BERT 版完全沒有這個輸入，訓練出來的其實是 BR。
+        """
+        if clear_session:
+            K.clear_session()
         bert = TFAutoModel.from_pretrained("bert-base-cased")
 
         input_ids = Input(shape=(maxlen,), name="input_ids", dtype="int32")
         mask = Input(shape=(maxlen,), name="attention_mask", dtype="int32")
+        previous = Input(shape=(Number_label,), name="previous_labels") if Number_label else None
 
         x = bert.bert(input_ids, attention_mask=mask)[0]
         x = BatchNormalization()(x)
@@ -76,9 +85,12 @@ class BertClassifierChainModel:
             x = LayerNormalization()(x)
 
         x = GlobalMaxPooling1D()(x)
+        if previous is not None:
+            x = Concatenate()([x, previous])
         output = Dense(1, activation="sigmoid", name="outputs")(x)
 
-        model = tf.keras.Model(inputs=[input_ids, mask], outputs=output)
+        inputs = [input_ids, mask] if previous is None else [previous, input_ids, mask]
+        model = tf.keras.Model(inputs=inputs, outputs=output)
         bert.trainable = False
 
         acc = tf.keras.metrics.BinaryAccuracy(name="accuracy")

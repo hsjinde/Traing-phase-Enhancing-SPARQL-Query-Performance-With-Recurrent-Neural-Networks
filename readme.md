@@ -130,7 +130,12 @@ Additionally, we provide our formatted version of [LC-QuAD data](https://github.
    - Classifier Chains models are exposed as `CreateGloveModel` and `CreateBertModel`:
      ```python
      from Classifier_Chains import CreateGloveModel, CreateBertModel
+
+     # j-th classifier in the chain receives the j previous labels
+     model_j = CreateBertModel.build_model(U=128, n_layers=1, maxlen=30, Number_label=j)
      ```
+     Both builders add a `previous_labels` input for chain members after the first one. (Before this revision the BERT builder had no such input, so it trained BR models.)
+   - `WordEmbedding(..., seed=0)` draws the frozen OOV vector from a fixed seed so runs are reproducible.
 
 This repository currently provides reusable preprocessing and model-construction modules rather than a single end-to-end training command.
 
