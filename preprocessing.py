@@ -60,13 +60,18 @@ def _read_embedding_file(embedding_path, vector_size, initial_tokens):
     return tokens, token_idx, vectors
 
 
-def WordEmbedding(emb_size, embedding_dir=None):
+def WordEmbedding(emb_size, embedding_dir=None, seed=0):
+    """載入 GloVe。OOV 向量用固定 seed 產生（詞嵌入層凍結，不固定的話每次訓練的 OOV 表示都不同）。
+
+    seed=None 時恢復舊的不固定行為。
+    """
     embedding_dir = Path(embedding_dir) if embedding_dir is not None else BASE_DIR.parent / "Embedding"
     embedding_path = embedding_dir / f"glove.6B.{emb_size}d.txt"
 
+    rng = np.random.default_rng(seed)
     initial_tokens = [
         ("-pad-", np.zeros(emb_size, dtype=np.float32)),
-        ("-oov-", np.random.randn(emb_size).astype(np.float32)),
+        ("-oov-", rng.standard_normal(emb_size).astype(np.float32)),
     ]
 
     try:
