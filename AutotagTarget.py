@@ -1,6 +1,11 @@
 """
 Utilities for deriving training labels from SPARQL query triples.
 
+標籤規則依論文：每組三元組先轉成 A/a/B/b/C/c/D 七種型態，
+排序後依位置給第 1/2/3 組字母（例如 AfJ、bfj、AEI）。
+LC-QuAD 會產生 14 種子標籤、21 種標籤組合，對應查詢端的 14 個 BR 模型
+與 EndtoEnd.py 的模板清單（見 to_template_code）。
+
 Example:
     import pandas as pd
     from AutotagTarget import GetTarget
@@ -10,7 +15,7 @@ Example:
 """
 
 import re
-from collections import Counter
+import warnings
 
 
 LABEL_TRANSITIONS = {
@@ -26,15 +31,28 @@ LABEL_TRANSITIONS = {
 # Backwards-compatible name used by the original script.
 Labletrans = LABEL_TRANSITIONS
 
-LABEL_SEQUENCE = {
+# 論文（Fig. 6、Fig. 8；碩論表 3.1-6 ~ 3.1-8）的子標籤編碼：
+# 先把同一題的三元組型態依 A, a, B, b, C, c 排序，
+# 排在第 1 個的用第 1 組字母 (A a B b C c)，
+# 第 2 個用第 2 組 (E e F f G g)，第 3 個用第 3 組 (H h I i J j)。
+# 例如 (?ans,P,?x)(?x,P,O)(S,P,?ans) -> C, b, A -> 排序 A, b, C -> AfJ。
+TRIPLE_ORDER = "AaBbCcD"
+
+POSITIONAL_LETTERS = {
     "A": ["A", "E", "H"],
     "a": ["a", "e", "h"],
     "B": ["B", "F", "I"],
     "b": ["b", "f", "i"],
     "C": ["C", "G", "J"],
     "c": ["c", "g", "j"],
-    "D": ["D"],
+    # ASK 查詢 (S, P, O) 只有一種標籤，不論位置都標成 D。
+    "D": ["D", "D", "D"],
 }
+
+# 舊名稱保留給外部程式使用。
+LABEL_SEQUENCE = POSITIONAL_LETTERS
+
+MAX_TRIPLES = len(POSITIONAL_LETTERS["A"])
 
 
 def GetTarget(train_data):
@@ -66,10 +84,12 @@ def GetSPO(subquery):
     variable_count = 0
 
     for token in subquery.split():
-        if token in {".", ";"}:
+        # 三元組之間的 "." 有時黏在下一個詞前面（例如 ".?uri"），兩端都要去掉，
+        # 否則 ".?uri" 會被當成另一個變數。
+        token = token.strip(".;")
+        if not token:
             continue
 
-        token = token.rstrip(".")
         if "?" in token:
             pattern.append(token)
         else:
@@ -88,16 +108,17 @@ def Delrdftype(query):
 
 
 def Getans(query):
-    tokens = query.split()
-    if len(tokens) >= 3 and tokens[0].upper() == "SELECT" and tokens[1].upper() == "DISTINCT" and "?" in tokens[2]:
-        return tokens[2].strip("()")
+    """回傳 SELECT 子句中的答案變數，例如 ``?uri``。
 
-    select_match = re.search(r"\bSELECT\b\s+(?:DISTINCT\s+)?(?:\([^)]*\)\s+)?(\?\w+)", query, re.I)
-    if select_match:
-        return select_match.group(1)
+    支援 ``SELECT DISTINCT ?uri``、``SELECT DISTINCT COUNT(?uri)``、
+    ``SELECT (COUNT(DISTINCT ?uri) AS ?c)`` 等寫法；ASK 查詢或找不到時回傳 None。
+    """
+    select_match = re.search(r"\bSELECT\b(.*?)(?:\bWHERE\b|\{)", query, re.I | re.S)
+    if not select_match:
+        return None
 
-    variables = re.findall(r"\?\w+", query)
-    return variables[0] if variables else None
+    variable = re.search(r"\?\w+", select_match.group(1))
+    return variable.group(0) if variable else None
 
 
 def Convert_question_mark(query, train_data, index):
@@ -124,7 +145,7 @@ def Convert_question_mark(query, train_data, index):
     return normalized
 
 
-def get_target(*args):
+def get_target(*args, strict=True):
     if len(args) == 3:
         train_data, query, index = args
     elif len(args) == 1:
@@ -136,8 +157,13 @@ def get_target(*args):
     for i in range(0, len(query) - 2, 3):
         pattern = f"{query[i]} {query[i + 1]} {query[i + 2]} "
         label = LABEL_TRANSITIONS.get(pattern)
-        if label is not None:
-            labels.append(label)
+        if label is None:
+            message = f"無法辨識的三元組型態: {pattern.strip()!r}"
+            if strict:
+                raise ValueError(message)
+            warnings.warn(message)
+            continue
+        labels.append(label)
 
     if train_data is not None:
         train_data.at[index, "lable"] = labels
@@ -146,14 +172,40 @@ def get_target(*args):
 
 
 def get_lable(lable):
+    """把三元組型態清單轉成論文的位置式子標籤。
+
+    >>> get_lable(["C", "b", "A"])
+    ['A', 'f', 'J']
+    >>> get_lable(["A", "A", "B"])
+    ['A', 'E', 'I']
+    """
     if not lable:
         return ["d"]
 
-    counts = Counter(lable)
-    new_lable = []
+    unknown = [label for label in lable if label not in POSITIONAL_LETTERS]
+    if unknown:
+        raise ValueError(f"未知的三元組型態: {unknown}")
 
-    for key, sequence in LABEL_SEQUENCE.items():
-        for label in sequence[: counts.get(key, 0)]:
-            new_lable.append(label)
+    ordered = sorted(lable, key=TRIPLE_ORDER.index)
+    if len(ordered) > MAX_TRIPLES:
+        warnings.warn(
+            f"論文的標籤編碼最多 {MAX_TRIPLES} 組三元組，"
+            f"{''.join(ordered)} 只保留排序後的前 {MAX_TRIPLES} 組。"
+        )
+        ordered = ordered[:MAX_TRIPLES]
 
-    return new_lable or ["d"]
+    return [POSITIONAL_LETTERS[label][position] for position, label in enumerate(ordered)]
+
+
+_BASE_TYPE = {letter: base for base, letters in POSITIONAL_LETTERS.items() for letter in letters}
+
+
+def to_template_code(lable):
+    """把位置式子標籤轉回查詢端使用的模板代碼。
+
+    查詢 repo 的 ``dictionary``（EndtoEnd.py / QA_withDBpedia.py）用的是型態字母，
+    例如 ``['A', 'f', 'J'] -> 'AbC'``、``['B', 'F', 'I'] -> 'BBB'``。
+    """
+    if lable == ["d"]:
+        return ""
+    return "".join(_BASE_TYPE[label] for label in lable)

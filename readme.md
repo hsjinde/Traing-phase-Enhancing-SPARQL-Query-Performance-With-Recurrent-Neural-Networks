@@ -40,6 +40,17 @@ Three multi-label models are trained:
 - **Binary Relevance (BR)**: Treats each RDF triple as an independent binary classification problem.
 - **Classifier Chains (CC)**: Considers label dependencies by chaining classifiers, where each classifier’s output is fed into the next.
 - **Ensemble BR**: Enhances BR by training an additional model to capture label correlations using the outputs of individual BR classifiers.
+  In the released implementation this second-level model is a **scikit-learn SVM (multi-class)**. It takes the vector of BR probabilities as input and outputs the index of one label combination from a **fixed list of combinations seen in training** (21 for LC-QuAD, 14 for QALD-7; see `dictionary` in the query-phase `EndtoEnd.py` / `QA_withDBpedia.py`). Unlike plain BR, Ensemble BR therefore cannot predict a label combination that never appeared in the training data.
+
+### Label Encoding
+
+`AutotagTarget.py` turns each SPARQL query into the positional sub-label set described in the paper (Fig. 6 and Fig. 8):
+
+1. Each triple is mapped to one of seven types: `(S,P,?ans)`→`A`, `(S,P,?x)`→`a`, `(?ans,P,O)`→`B`, `(?x,P,O)`→`b`, `(?ans,P,?x)`→`C`, `(?x,P,?ans)`→`c`, `(S,P,O)`→`D`.
+2. The types of one query are sorted in the order `A, a, B, b, C, c`.
+3. The triple in position 1 keeps its letter (`A a B b C c`), position 2 uses `E e F f G g`, position 3 uses `H h I i J j`.
+
+Examples: `(?ans,P,?x)(?x,P,O)(S,P,?ans)` → `C, b, A` → sorted `A, b, C` → **AfJ**; `b, b, c` → **bfj**; `A, A, B` → **AEI**. On `Data/LCQUAD.xlsx` this yields 14 sub-labels (one BR model each) and 21 label combinations, which are exactly the templates used by the query phase (`to_template_code` converts e.g. `AfJ` → `AbC`). Queries with more than three triples (2 in LC-QuAD) keep the first three after sorting and emit a warning; unknown triple shapes raise `ValueError` unless `strict=False` is passed.
 
 ---
 
@@ -129,7 +140,7 @@ This repository currently provides reusable preprocessing and model-construction
 
 | Path | Purpose |
 |------|---------|
-| `AutotagTarget.py` | Converts SPARQL query patterns into training labels. |
+| `AutotagTarget.py` | Converts SPARQL query patterns into the paper's positional training labels. |
 | `preprocessing.py` | Loads embeddings and transforms natural-language questions into model inputs. |
 | `Binary Relevance.py` / `Binary_Relevance.py` | Binary Relevance model builders and import-friendly wrapper. |
 | `Classifier Chains.py` / `Classifier_Chains.py` | Classifier Chain model builders and import-friendly wrapper. |
@@ -157,6 +168,8 @@ The trained models achieve the following accuracies:
 | LC-QuAD   | 76.1         | Ensemble BR  | BERT      |
 
 **Ensemble BR** outperforms BR and CC, especially for queries with multiple RDF triples, due to its ability to model label correlations.
+
+> **Note on reproducibility.** Before this revision, `AutotagTarget.py` assigned sub-labels by counting each triple type separately (e.g. `A, A, B` → `A, E, B`), which differs from the paper on about 40% of LC-QuAD training questions and only produced 11 sub-labels. The models shipped with the query phase (14 BR models and the 21-template SVM for LC-QuAD) match the positional labels exactly, so the reported accuracies appear to come from positional labels; the current `AutotagTarget.py` reproduces that label space, the older one did not.
 
 ---
 
